@@ -1,188 +1,184 @@
-// Transactions: the full ledger for one month, plus the form for adding and
-// the controls for filtering. Module-level state remembers the current filter
-// between re-renders.
+// Transactions: add and remove entries, filter by month and category, and read
+// the full ledger for the selected period.
 
 import {
-  currentMonthKey,
-  dateLabel,
   escapeHtml,
-  money,
-  monthKey,
+  formatCurrency,
+  formatDate,
   monthLabel,
+  pluralize,
   todayISO,
 } from '../format.js';
 import {
   CATEGORIES,
+  EXPENSE_CATEGORIES,
   addTransaction,
   deleteTransaction,
   getCategory,
-  monthsAvailable,
-  transactionsForMonth,
+  setCategoryFilter,
+  setMonth,
+  summarize,
 } from '../store.js';
 
-let selectedMonth = null;
-let selectedCategory = 'all';
+const DELETE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="m6 6 12 12" />
+  <path d="M18 6 6 18" />
+</svg>`;
 
-const TRASH_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16" /><path d="M9 7V4.5h6V7" /><path d="m6.5 7 .8 12.5h9.4L17.5 7" /><path d="M10 11v5" /><path d="M14 11v5" /></svg>`;
-
-function rowMarkup(transaction, symbol) {
-  const category = getCategory(transaction.category);
-  const isIncome = Boolean(category.income);
-  return `<tr>
-      <td data-label="Date"><time class="tx-date" datetime="${transaction.date}">${dateLabel(transaction.date)}</time></td>
-      <td data-label="Description"><span class="tx-desc">${escapeHtml(transaction.description)}</span></td>
-      <td data-label="Category"><span class="cat-badge"><span class="cat-dot" style="--cat: ${category.color}" aria-hidden="true"></span>${escapeHtml(category.name)}</span></td>
-      <td data-label="Amount" class="num ${isIncome ? 'amount-in' : ''}">${isIncome ? '+' : '−'}${money(transaction.amount, symbol)}</td>
-      <td class="row-actions"><button class="icon-btn" type="button" data-delete="${escapeHtml(transaction.id)}" aria-label="Delete ${escapeHtml(transaction.description)}">${TRASH_ICON}</button></td>
-    </tr>`;
+function categoryOptions(selected) {
+  const expenses = EXPENSE_CATEGORIES.map(
+    (category) =>
+      `<option value="${category.id}" ${category.id === selected ? 'selected' : ''}>${escapeHtml(category.name)}</option>`,
+  ).join('');
+  return `<optgroup label="Spending">${expenses}</optgroup>
+    <optgroup label="Income">
+      <option value="salary" ${selected === 'salary' ? 'selected' : ''}>Salary</option>
+    </optgroup>`;
 }
 
 export function renderTransactions(root, state, ctx) {
-  const months = monthsAvailable();
-  if (!selectedMonth || !months.includes(selectedMonth)) {
-    selectedMonth = currentMonthKey();
-  }
+  const month = state.ui.month;
+  const filter = state.ui.category;
+  const { symbol, decimals } = state.settings;
+  const money = (value) => formatCurrency(value, symbol, { decimals });
 
-  const allForMonth = transactionsForMonth(selectedMonth);
-  const visible =
-    selectedCategory === 'all'
-      ? allForMonth
-      : allForMonth.filter((transaction) => transaction.category === selectedCategory);
+  const summary = summarize(state, month);
+  const forMonth = [...summary.transactions].sort(
+    (left, right) => right.date.localeCompare(left.date) || right.id.localeCompare(left.id),
+  );
+  const rows = filter === 'all' ? forMonth : forMonth.filter((transaction) => transaction.category === filter);
 
-  let income = 0;
-  let expenses = 0;
-  for (const transaction of visible) {
-    if (getCategory(transaction.category).income) income += transaction.amount;
-    else expenses += transaction.amount;
-  }
-  const net = income - expenses;
-
-  const monthOptions = months
-    .map(
-      (month) =>
-        `<option value="${month}" ${month === selectedMonth ? 'selected' : ''}>${monthLabel(month)}</option>`,
-    )
-    .join('');
-
-  const categoryOptions = CATEGORIES.map(
-    (category) =>
-      `<option value="${category.id}" ${category.id === 'groceries' ? 'selected' : ''}>${escapeHtml(category.name)}</option>`,
-  ).join('');
+  const totals = rows.reduce(
+    (result, transaction) => {
+      const category = getCategory(transaction.category);
+      if (category.kind === 'income') result.income += transaction.amount;
+      else result.expenses += transaction.amount;
+      return result;
+    },
+    { income: 0, expenses: 0 },
+  );
+  const net = totals.income - totals.expenses;
 
   const filterOptions = CATEGORIES.map(
     (category) =>
-      `<option value="${category.id}" ${category.id === selectedCategory ? 'selected' : ''}>${escapeHtml(category.name)}</option>`,
+      `<option value="${category.id}" ${category.id === filter ? 'selected' : ''}>${escapeHtml(category.name)}</option>`,
   ).join('');
 
-  const tableMarkup = visible.length
-    ? `<div class="table-wrap">
-        <table class="tx-table">
-          <caption class="sr-only">Transactions for ${monthLabel(selectedMonth)}</caption>
+  const tableMarkup = rows.length
+    ? `<div class="table-scroll">
+        <table class="ledger-table">
+          <caption class="visually-hidden">Transactions for ${escapeHtml(monthLabel(month))}</caption>
           <thead>
             <tr>
               <th scope="col">Date</th>
               <th scope="col">Description</th>
               <th scope="col">Category</th>
               <th scope="col" class="num">Amount</th>
-              <th scope="col" class="row-actions"><span class="sr-only">Actions</span></th>
+              <th scope="col" class="cell-action"><span class="visually-hidden">Remove</span></th>
             </tr>
           </thead>
           <tbody>
-            ${visible.map((transaction) => rowMarkup(transaction, state.currency)).join('')}
+            ${rows
+              .map((transaction) => {
+                const category = getCategory(transaction.category);
+                const income = category.kind === 'income';
+                return `<tr>
+                    <td data-label="Date" class="cell-date"><time datetime="${transaction.date}">${escapeHtml(formatDate(transaction.date, { year: true }))}</time></td>
+                    <td data-label="Description" class="cell-desc">${escapeHtml(transaction.description)}</td>
+                    <td data-label="Category"><span class="chip"><span class="dot" style="background:${category.color}"></span>${escapeHtml(category.name)}</span></td>
+                    <td data-label="Amount" class="num ${income ? 'is-income' : ''}">${income ? '+' : '−'}${money(transaction.amount)}</td>
+                    <td class="cell-action">
+                      <button class="icon-btn" type="button" data-delete="${escapeHtml(transaction.id)}" aria-label="Delete ${escapeHtml(transaction.description)}" title="Delete entry">${DELETE_ICON}</button>
+                    </td>
+                  </tr>`;
+              })
+              .join('')}
           </tbody>
         </table>
       </div>`
     : `<div class="empty-state">
-        <p class="empty-title">No transactions found</p>
-        <p>${
-          selectedCategory === 'all'
-            ? `Nothing has been logged for ${monthLabel(selectedMonth)} yet.`
-            : `There are no ${escapeHtml(getCategory(selectedCategory).name.toLowerCase())} entries in ${monthLabel(selectedMonth)}.`
-        }</p>
-        ${
-          selectedCategory === 'all'
-            ? ''
-            : `<button class="btn btn-ghost" type="button" id="clear-filters">Show all categories</button>`
-        }
+        <p class="empty-title">No entries in this view</p>
+        <p>${filter === 'all' ? `Nothing has been logged for ${escapeHtml(monthLabel(month))} yet. Add one above.` : `No ${escapeHtml(getCategory(filter).name.toLowerCase())} entries for ${escapeHtml(monthLabel(month))}.`}</p>
+        ${filter === 'all' ? '' : '<button class="btn btn--ghost btn--sm" type="button" id="clear-filter">Show every category</button>'}
       </div>`;
 
   root.innerHTML = `<header class="page-head">
       <div>
-        <p class="eyebrow">Transactions · ${monthLabel(selectedMonth)}</p>
-        <h1>Every expense, accounted for</h1>
-        <p class="lede">Log spending as it happens, then filter by month or category. Removing an entry takes it out of every total.</p>
+        <p class="eyebrow">Ledger · ${escapeHtml(monthLabel(month))}</p>
+        <h1>Every line, accounted for</h1>
+        <p class="lede">Record spending and deposits as they happen, then narrow the ledger by month or category. Every total in Folio follows these entries.</p>
       </div>
     </header>
 
-    <section class="panel add-panel">
-      <div class="panel-head">
-        <div>
-          <h2>Add a transaction</h2>
-          <p>Use a minus-free amount — the category decides whether it counts as income or spending.</p>
+    <div class="ledger-layout">
+      <section class="card form-card">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">New entry</p>
+            <h2>Add a transaction</h2>
+          </div>
         </div>
-      </div>
-      <form class="tx-form" id="tx-form" novalidate>
-        <label class="field field-date">
-          <span>Date</span>
-          <input type="date" name="date" value="${todayISO()}" required />
-        </label>
-        <label class="field field-desc">
-          <span>Description</span>
-          <input type="text" name="description" maxlength="100" placeholder="What was it for?" autocomplete="off" required />
-        </label>
-        <label class="field field-amount">
-          <span>Amount</span>
-          <span class="money-input">
-            <span class="money-symbol" aria-hidden="true">${escapeHtml(state.currency)}</span>
-            <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required />
-          </span>
-        </label>
-        <label class="field field-category">
-          <span>Category</span>
-          <select name="category">${categoryOptions}</select>
-        </label>
-        <button class="btn tx-submit" type="submit">Add transaction</button>
-        <p class="form-error" id="tx-error" role="alert" hidden></p>
-      </form>
-    </section>
+        <form id="tx-form" class="stack" novalidate>
+          <div class="field">
+            <label for="tx-date">Date</label>
+            <input id="tx-date" name="date" type="date" value="${todayISO()}" required />
+          </div>
+          <div class="field">
+            <label for="tx-description">Description</label>
+            <input id="tx-description" name="description" type="text" maxlength="90" placeholder="e.g. Saturday market run" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="tx-amount">Amount</label>
+            <div class="money-input">
+              <span aria-hidden="true">${escapeHtml(symbol)}</span>
+              <input id="tx-amount" name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required />
+            </div>
+          </div>
+          <div class="field">
+            <label for="tx-category">Category</label>
+            <select id="tx-category" name="category">${categoryOptions('groceries')}</select>
+          </div>
+          <p class="form-error" id="tx-error" role="alert" hidden></p>
+          <button class="btn btn--accent btn--block" type="submit">Add transaction</button>
+          <p class="form-hint">Salary counts as income; everything else is spending. Saved locally the moment you add it.</p>
+        </form>
+      </section>
 
-    <section class="panel ledger-panel">
-      <div class="panel-head panel-head-row">
-        <div>
-          <h2>Transactions</h2>
-          <p>${visible.length} ${visible.length === 1 ? 'entry' : 'entries'} · ${monthLabel(selectedMonth)}</p>
+      <section class="card ledger-card">
+        <div class="card-head card-head--wrap">
+          <div>
+            <p class="eyebrow">Transactions</p>
+            <h2>${pluralize(rows.length, 'entry', 'entries')}${filter === 'all' ? '' : ` · ${escapeHtml(getCategory(filter).name)}`}</h2>
+          </div>
+          <div class="filter-row">
+            <label class="field field--compact" for="tx-month">
+              <span>Month</span>
+              <input type="month" id="tx-month" value="${month}" />
+            </label>
+            <label class="field field--compact" for="tx-filter">
+              <span>Category</span>
+              <select id="tx-filter">
+                <option value="all" ${filter === 'all' ? 'selected' : ''}>All categories</option>
+                ${filterOptions}
+              </select>
+            </label>
+          </div>
         </div>
-        <div class="filters">
-          <label class="field field-compact">
-            <span>Month</span>
-            <select id="month-filter">${monthOptions}</select>
-          </label>
-          <label class="field field-compact">
-            <span>Category</span>
-            <select id="category-filter">
-              <option value="all" ${selectedCategory === 'all' ? 'selected' : ''}>All categories</option>
-              ${filterOptions}
-            </select>
-          </label>
+
+        <div class="ledger-totals">
+          <p><span>In</span><strong class="is-income">+${money(totals.income)}</strong></p>
+          <p><span>Out</span><strong>−${money(totals.expenses)}</strong></p>
+          <p><span>Net</span><strong class="${net < 0 ? 'is-negative' : ''}">${net < 0 ? '−' : '+'}${money(Math.abs(net))}</strong></p>
         </div>
-      </div>
 
-      <div class="mini-summary" aria-label="Totals for this view">
-        <p><span>In</span><strong class="amount-in">+${money(income, state.currency)}</strong></p>
-        <p><span>Out</span><strong>−${money(expenses, state.currency)}</strong></p>
-        <p><span>Net</span><strong class="${net < 0 ? 'amount-out' : 'amount-in'}">${net < 0 ? '−' : '+'}${money(Math.abs(net), state.currency)}</strong></p>
-      </div>
+        ${tableMarkup}
 
-      ${tableMarkup}
-    </section>`;
+        <p class="card-foot">${forMonth.length} ${forMonth.length === 1 ? 'entry' : 'entries'} in ${escapeHtml(monthLabel(month))}${filter === 'all' ? '' : `, ${rows.length} matching this filter`}.</p>
+      </section>
+    </div>`;
 
   const form = root.querySelector('#tx-form');
   const error = root.querySelector('#tx-error');
-
-  const showError = (message) => {
-    error.textContent = message;
-    error.hidden = false;
-  };
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -190,52 +186,30 @@ export function renderTransactions(root, state, ctx) {
 
     const data = new FormData(form);
     const date = String(data.get('date') || '');
-    const description = String(data.get('description') || '').trim();
+    const description = String(data.get('description') || '');
     const amount = Number(data.get('amount'));
     const category = String(data.get('category') || '');
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      showError('Choose a valid date.');
-      return;
-    }
-    if (!description) {
-      showError('Add a short description so the entry makes sense later.');
-      return;
-    }
-    if (!Number.isFinite(amount) || amount <= 0) {
-      showError('Enter an amount greater than zero.');
-      return;
-    }
-    if (!CATEGORIES.some((item) => item.id === category)) {
-      showError('Choose a category.');
-      return;
-    }
-
-    selectedMonth = monthKey(date);
-    selectedCategory = 'all';
-    const created = addTransaction({ date, description, amount, category });
-    if (!created) {
-      showError('That transaction could not be saved. Check the details and try again.');
+    try {
+      addTransaction({ date, description, amount, category });
+      ctx.flash('Transaction added to the ledger.');
+    } catch (errorValue) {
+      error.textContent = errorValue.message;
+      error.hidden = false;
     }
   });
 
-  root.querySelector('#month-filter').addEventListener('change', (event) => {
-    selectedMonth = event.target.value;
-    ctx.rerender();
+  root.querySelector('#tx-month')?.addEventListener('change', (event) => {
+    if (event.target.value) setMonth(event.target.value);
   });
 
-  root.querySelector('#category-filter').addEventListener('change', (event) => {
-    selectedCategory = event.target.value;
-    ctx.rerender();
+  root.querySelector('#tx-filter')?.addEventListener('change', (event) => {
+    setCategoryFilter(event.target.value);
   });
 
-  const clearButton = root.querySelector('#clear-filters');
-  if (clearButton) {
-    clearButton.addEventListener('click', () => {
-      selectedCategory = 'all';
-      ctx.rerender();
-    });
-  }
+  root.querySelector('#clear-filter')?.addEventListener('click', () => {
+    setCategoryFilter('all');
+  });
 
   root.querySelectorAll('[data-delete]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -243,6 +217,7 @@ export function renderTransactions(root, state, ctx) {
       if (!transaction) return;
       if (!window.confirm(`Delete “${transaction.description}”?`)) return;
       deleteTransaction(transaction.id);
+      ctx.flash('Transaction deleted.');
     });
   });
 }

@@ -1,132 +1,156 @@
-// Budgets: one monthly ceiling per spending category, with an editable limit
-// and a progress bar measured against the current month's transactions.
+// Budgets: one recurring monthly ceiling per spending category, with an
+// editable limit and a meter for the selected month's spending.
 
-import { currentMonthKey, escapeHtml, money, monthLabel, percent } from '../format.js';
-import { budgetStatus, setBudget } from '../store.js';
-
-function noteFor(item, symbol) {
-  if (item.limit <= 0) {
-    return item.spent > 0
-      ? `No limit set — ${money(item.spent, symbol)} spent this month.`
-      : 'No limit set yet.';
-  }
-  if (item.over) {
-    return `Over by ${money(item.spent - item.limit, symbol)}.`;
-  }
-  return `${money(item.remaining, symbol)} left this month.`;
-}
+import {
+  escapeHtml,
+  formatCurrency,
+  formatPercent,
+  monthLabel,
+  pluralize,
+} from '../format.js';
+import { budgetRows, setMonth, updateBudget } from '../store.js';
 
 export function renderBudgets(root, state, ctx) {
-  const month = currentMonthKey();
-  const items = budgetStatus(month);
+  const month = state.ui.month;
+  const { symbol, decimals } = state.settings;
+  const money = (value) => formatCurrency(value, symbol, { decimals });
 
-  const totals = items.reduce(
-    (accumulator, item) => {
-      accumulator.limit += item.limit;
-      accumulator.spent += item.spent;
-      return accumulator;
+  const rows = budgetRows(state, month);
+  const totals = rows.reduce(
+    (result, row) => {
+      result.limit += row.limit;
+      result.spent += row.spent;
+      return result;
     },
     { limit: 0, spent: 0 },
   );
-  const remaining = Math.round((totals.limit - totals.spent) * 100) / 100;
+  const remaining = totals.limit - totals.spent;
   const overall = totals.limit > 0 ? (totals.spent / totals.limit) * 100 : 0;
-  const barWidth = Math.min(100, overall);
 
-  const cards = items
-    .map((item) => {
-      const percentLabel = item.limit > 0 ? percent(item.percent) : '—';
-      const fill =
-        item.over || item.limit <= 0
-          ? ''
-          : `background: ${item.category.color};`;
-      return `<article class="budget-card ${item.over ? 'is-over' : ''}">
-          <header class="budget-head">
-            <div class="budget-title">
-              <span class="cat-dot" style="--cat: ${item.category.color}" aria-hidden="true"></span>
-              <h3>${escapeHtml(item.category.name)}</h3>
+  const listMarkup = rows
+    .map((row) => {
+      const over = row.limit > 0 && row.spent > row.limit;
+      const width = row.limit > 0 ? Math.min(100, row.ratio * 100) : 0;
+      const note =
+        row.limit <= 0
+          ? row.spent > 0
+            ? `${money(row.spent)} spent with no limit set.`
+            : 'No limit set yet.'
+          : over
+            ? `Over by ${money(row.spent - row.limit)}.`
+            : `${money(row.remaining)} left this month.`;
+
+      return `<li class="budget-row ${over ? 'is-over' : ''}">
+          <div class="budget-id">
+            <span class="swatch" style="background:${row.color}" aria-hidden="true"></span>
+            <div>
+              <h3>${escapeHtml(row.name)}</h3>
+              <p>${pluralize(row.entries, 'entry', 'entries')} this month</p>
             </div>
-            <label class="limit-field">
-              <span>Limit / month</span>
-              <span class="money-input money-input-small">
-                <span class="money-symbol" aria-hidden="true">${escapeHtml(state.currency)}</span>
-                <input type="number" min="0" step="1" value="${item.limit}" data-budget="${item.category.id}" aria-label="Monthly limit for ${escapeHtml(item.category.name)}" />
-              </span>
-            </label>
-          </header>
-
-          <div class="budget-figures">
-            <p><strong>${money(item.spent, state.currency)}</strong><span>spent</span></p>
-            <p class="pct">${percentLabel}</p>
           </div>
 
-          <div class="bar ${item.over ? 'is-over' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.round(item.percent))}" aria-valuetext="${escapeHtml(
-            item.limit > 0
-              ? `${money(item.spent, state.currency)} of ${money(item.limit, state.currency)} spent`
-              : 'No limit set',
-          )}">
-            <span style="width: ${barWidthFor(item)}%; ${fill}"></span>
+          <div class="budget-progress">
+            <div class="budget-meta">
+              <span>${money(row.spent)} of ${row.limit > 0 ? money(row.limit) : 'no limit'}</span>
+              <span>${row.limit > 0 ? `${formatPercent(row.ratio * 100)} used` : '—'}</span>
+            </div>
+            <div class="meter meter--lg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(Math.min(100, row.ratio * 100))}" aria-label="${escapeHtml(row.name)} budget used">
+              <span class="meter-fill" style="width:${width}%"></span>
+            </div>
+            <p class="budget-note">${note}</p>
           </div>
 
-          <p class="budget-note">${noteFor(item, state.currency)}</p>
-        </article>`;
+          <div class="budget-edit">
+            <label for="limit-${row.id}">Monthly limit</label>
+            <div class="money-input money-input--sm">
+              <span aria-hidden="true">${escapeHtml(symbol)}</span>
+              <input
+                id="limit-${row.id}"
+                data-budget="${row.id}"
+                type="number"
+                min="0"
+                step="10"
+                inputmode="decimal"
+                value="${row.limit}"
+              />
+            </div>
+          </div>
+        </li>`;
     })
     .join('');
 
   root.innerHTML = `<header class="page-head">
       <div>
-        <p class="eyebrow">Budgets · ${monthLabel(month)}</p>
-        <h1>Monthly budgets</h1>
-        <p class="lede">Give every category a ceiling. Limits persist from month to month; spending below is measured against ${monthLabel(month)}.</p>
+        <p class="eyebrow">Plan · ${escapeHtml(monthLabel(month))}</p>
+        <h1>Give every dollar a job</h1>
+        <p class="lede">Monthly limits for the categories that matter. Spending is measured against ${escapeHtml(monthLabel(month))}; the limits themselves repeat every month.</p>
       </div>
-      <div class="page-actions">
-        <a class="btn btn-ghost" href="#!/transactions">Review transactions</a>
+      <div class="head-actions">
+        <label class="field field--compact" for="budget-month">
+          <span>Period</span>
+          <input type="month" id="budget-month" value="${month}" />
+        </label>
       </div>
     </header>
 
-    <section class="budget-overview" aria-label="Overall budget position">
-      <div class="overview-figures">
-        <div>
-          <span>Budgeted</span>
-          <strong>${money(totals.limit, state.currency)}</strong>
-        </div>
-        <div>
-          <span>Spent</span>
-          <strong>${money(totals.spent, state.currency)}</strong>
-        </div>
-        <div>
-          <span>Remaining</span>
-          <strong class="${remaining < 0 ? 'is-negative' : 'is-positive'}">${money(remaining, state.currency)}</strong>
-        </div>
+    <section class="plan-summary" aria-label="Budget position for ${escapeHtml(monthLabel(month))}">
+      <div class="plan-copy">
+        <p class="eyebrow">The plan</p>
+        <p class="plan-figure">${money(totals.limit)}</p>
+        <p class="plan-note">across ${pluralize(rows.filter((row) => row.limit > 0).length, 'funded category', 'funded categories')}</p>
       </div>
-      <div class="overview-progress">
-        <div class="overview-bar" role="img" aria-label="${percent(overall)} of the monthly budget used">
-          <span style="width: ${barWidth}%"></span>
+      <div class="plan-stats">
+        <div><span>Spent</span><strong>${money(totals.spent)}</strong></div>
+        <div><span>${remaining >= 0 ? 'Left to spend' : 'Over plan'}</span><strong class="${remaining < 0 ? 'is-negative' : 'is-positive'}">${money(Math.abs(remaining))}</strong></div>
+        <div><span>Used</span><strong>${formatPercent(overall)}</strong></div>
+      </div>
+      <div class="plan-meter">
+        <div class="meter meter--light" role="img" aria-label="${formatPercent(overall)} of the plan used">
+          <span class="meter-fill" style="width:${Math.min(100, overall)}%"></span>
         </div>
-        <p><strong>${percent(overall)}</strong> of the monthly plan used${overall > 100 ? ' — over budget' : ''}</p>
+        <p>${overall > 100 ? 'The month is running over the plan.' : 'Still inside the plan.'}</p>
       </div>
     </section>
 
-    <section class="budget-grid" aria-label="Category budgets">
-      ${cards}
+    <section class="card budget-card">
+      <div class="card-head">
+        <div>
+          <p class="eyebrow">Category limits</p>
+          <h2>Where the limits sit</h2>
+        </div>
+        <p class="card-hint">Limits save when you leave the field.</p>
+      </div>
+      <ul class="budget-list">
+        ${listMarkup}
+      </ul>
     </section>
 
-    <p class="page-note">A limit of zero means the category is not budgeted. Every limit is stored in this browser and applies to every month.</p>`;
+    <p class="card-foot card-foot--outside">A limit of zero means the category is unbudgeted. All limits are stored in this browser and apply to every month.</p>`;
+
+  root.querySelector('#budget-month')?.addEventListener('change', (event) => {
+    if (event.target.value) setMonth(event.target.value);
+  });
 
   root.querySelectorAll('[data-budget]').forEach((input) => {
+    const row = rows.find((item) => item.id === input.dataset.budget);
+    if (!row) return;
+
     input.addEventListener('change', () => {
-      const value = Number(input.value);
-      if (!Number.isFinite(value) || value < 0) {
-        ctx.rerender();
+      const raw = input.value === '' ? 0 : Number(input.value);
+      if (!Number.isFinite(raw) || raw < 0) {
+        input.value = row.limit;
+        ctx.flash('Use a limit of zero or more.');
         return;
       }
-      if (!setBudget(input.dataset.budget, value)) {
-        ctx.rerender();
-      }
+      if (raw === row.limit) return;
+
+      input.value = raw;
+      updateBudget(row.id, raw);
+      ctx.flash(
+        raw > 0
+          ? `${row.name} limited to ${money(raw)} a month.`
+          : `${row.name} is now unbudgeted.`,
+      );
     });
   });
-}
-
-function barWidthFor(item) {
-  if (item.limit <= 0) return 0;
-  return Math.min(100, item.percent);
 }

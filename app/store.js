@@ -1,139 +1,65 @@
-// The household budget state: transactions, category limits, savings goals and
-// the currency symbol. It is kept in memory while the app runs and mirrored to
-// localStorage after every change, so a reload picks up exactly where you left.
+// Household state for Folio: transactions, monthly limits, savings goals and
+// display settings. The in-memory state is mirrored to localStorage after every
+// change, so a reload restores the same ledger.
 
-import { currentMonthKey, monthKey, pad2 } from './format.js';
+import { daysInMonth, monthKey, monthLabel, pad2, round2, shiftMonth } from './format.js';
 
-const STORAGE_KEY = 'tidewater-budget-v1';
-const VERSION = 1;
+const STORAGE_KEY = 'folio.household.v1';
+const STORAGE_VERSION = 1;
 
 export const CURRENCIES = [
-  { symbol: '$', label: 'US dollar ($)' },
-  { symbol: '€', label: 'Euro (€)' },
-  { symbol: '£', label: 'Pound sterling (£)' },
-  { symbol: '¥', label: 'Japanese yen (¥)' },
-  { symbol: '₹', label: 'Indian rupee (₹)' },
+  { code: 'USD', symbol: '$', name: 'US dollar', decimals: 2 },
+  { code: 'EUR', symbol: '€', name: 'Euro', decimals: 2 },
+  { code: 'GBP', symbol: '£', name: 'Pound sterling', decimals: 2 },
+  { code: 'JPY', symbol: '¥', name: 'Japanese yen', decimals: 0 },
+  { code: 'INR', symbol: '₹', name: 'Indian rupee', decimals: 0 },
 ];
 
 export const CATEGORIES = [
-  { id: 'housing', name: 'Housing', color: '#1f6f68' },
-  { id: 'groceries', name: 'Groceries', color: '#6d935c' },
-  { id: 'utilities', name: 'Utilities', color: '#3f7f92' },
-  { id: 'transport', name: 'Transport', color: '#c58a3a' },
-  { id: 'subscriptions', name: 'Subscriptions', color: '#7d6b9e' },
-  { id: 'dining', name: 'Dining out', color: '#c4694a' },
-  { id: 'shopping', name: 'Shopping', color: '#a9825a' },
-  { id: 'health', name: 'Health', color: '#4f8f7c' },
-  { id: 'entertainment', name: 'Entertainment', color: '#a75d76' },
-  { id: 'income', name: 'Income', color: '#2f7d5d', income: true },
+  { id: 'salary', name: 'Salary', kind: 'income', color: '#4f6b5d' },
+  { id: 'rent', name: 'Rent', kind: 'expense', color: '#22334c' },
+  { id: 'groceries', name: 'Groceries', kind: 'expense', color: '#e2684f' },
+  { id: 'utilities', name: 'Utilities', kind: 'expense', color: '#d19a4e' },
+  { id: 'transport', name: 'Transport', kind: 'expense', color: '#6d8b7c' },
+  { id: 'subscriptions', name: 'Subscriptions', kind: 'expense', color: '#a8657a' },
+  { id: 'dining', name: 'Dining', kind: 'expense', color: '#c2503a' },
+  { id: 'health', name: 'Health', kind: 'expense', color: '#7c8ba1' },
 ];
 
+export const EXPENSE_CATEGORIES = CATEGORIES.filter((category) => category.kind === 'expense');
+
 const DEFAULT_BUDGETS = {
-  housing: 1900,
+  rent: 1850,
   groceries: 650,
-  utilities: 320,
-  transport: 180,
+  utilities: 240,
+  transport: 230,
   subscriptions: 45,
-  dining: 250,
-  shopping: 200,
+  dining: 240,
   health: 120,
-  entertainment: 90,
 };
 
-const GOAL_COLORS = ['#1f6f68', '#c58a3a', '#7d6b9e', '#a75d76'];
+const GOAL_ACCENTS = ['#22334c', '#e2684f', '#6d8b7c', '#a8657a'];
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-const roundMoney = (value) => Math.round(value * 100) / 100;
-
-function makeId(prefix) {
+function uid(prefix) {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
-  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function isDate(value) {
+function isValidDate(value) {
   if (typeof value !== 'string' || !ISO_DATE.test(value)) return false;
-  const parsed = new Date(`${value}T00:00:00`);
-  return !Number.isNaN(parsed.getTime());
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 
-function isTransaction(value) {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      typeof value.id === 'string' &&
-      isDate(value.date) &&
-      typeof value.description === 'string' &&
-      value.description.trim() &&
-      Number.isFinite(Number(value.amount)) &&
-      Number(value.amount) > 0 &&
-      CATEGORIES.some((category) => category.id === value.category),
-  );
-}
-
-function isGoal(value) {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      typeof value.id === 'string' &&
-      typeof value.name === 'string' &&
-      value.name.trim() &&
-      Number.isFinite(Number(value.target)) &&
-      Number(value.target) > 0 &&
-      Number.isFinite(Number(value.saved)) &&
-      Number(value.saved) >= 0,
-  );
-}
-
-// Seed dates are relative to the day the sample is created, so the dashboard
-// always has a current month and a previous month to compare against.
-function dateInMonth(monthsAgo, day) {
-  const now = new Date();
-  const target = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1);
-  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
-  const latestDay = monthsAgo === 0 ? Math.max(1, now.getDate()) : lastDay;
-  return `${target.getFullYear()}-${pad2(target.getMonth() + 1)}-${pad2(Math.min(day, latestDay))}`;
-}
-
-function seedTransactions() {
-  const rows = [
-    [0, 1, 'Monthly salary — Northwind Studio', 4150, 'income'],
-    [0, 1, 'Rent — Maple Court Apartments', 1875, 'housing'],
-    [0, 2, 'Weekly shop — Green Basket Market', 96.4, 'groceries'],
-    [0, 3, 'Electricity — City Power & Light', 128.75, 'utilities'],
-    [0, 6, 'Dinner — Osteria Rossi', 82.5, 'dining'],
-    [0, 8, 'Groceries — Green Basket Market', 143.2, 'groceries'],
-    [0, 9, 'Netflix & Spotify', 27.98, 'subscriptions'],
-    [0, 10, 'Gym — Riverside Fitness', 45, 'health'],
-    [0, 12, 'Fuel — Beacon Service Station', 58.3, 'transport'],
-    [0, 14, 'Freelance invoice — Atlas & Co.', 640, 'income'],
-    [0, 15, 'Groceries — Green Basket Market', 184.9, 'groceries'],
-    [0, 18, 'Household supplies — Target', 64.75, 'shopping'],
-    [0, 20, 'Dinner — Little Owl', 67.8, 'dining'],
-    [0, 21, 'Cinema — Rivoli Theatre', 32, 'entertainment'],
-    [0, 23, 'Internet & phone — Fiberline', 119, 'utilities'],
-    [0, 25, 'Fuel — Beacon Service Station', 52.6, 'transport'],
-    [0, 26, 'Groceries — Green Basket Market', 89.75, 'groceries'],
-    [1, 1, 'Monthly salary — Northwind Studio', 4150, 'income'],
-    [1, 1, 'Rent — Maple Court Apartments', 1875, 'housing'],
-    [1, 4, 'Groceries — Green Basket Market', 176.3, 'groceries'],
-    [1, 7, 'Electricity & water — City Utilities', 156.2, 'utilities'],
-    [1, 11, 'Dinner — Saffron Table', 94.1, 'dining'],
-    [1, 14, 'Fuel — Beacon Service Station', 61.4, 'transport'],
-    [1, 18, 'Groceries — Green Basket Market', 208.55, 'groceries'],
-    [1, 22, 'Netflix & Spotify', 27.98, 'subscriptions'],
-    [1, 27, 'Winter coat — Northline Outfitters', 112.4, 'shopping'],
-  ];
-
-  return rows.map(([monthsAgo, day, description, amount, category], index) => ({
-    id: `seed-${index + 1}`,
-    date: dateInMonth(monthsAgo, day),
-    description,
-    amount,
-    category,
-  }));
+function defaultSettings() {
+  const currency = CURRENCIES[0];
+  return { code: currency.code, symbol: currency.symbol, decimals: currency.decimals };
 }
 
 function seedGoals() {
@@ -144,98 +70,175 @@ function seedGoals() {
       target: 12000,
       saved: 7450,
       note: 'Six months of essentials, kept untouched.',
-      color: '#1f6f68',
+      accent: '#22334c',
     },
     {
-      id: 'goal-japan',
-      name: 'Japan in spring',
-      target: 5200,
-      saved: 2180,
-      note: 'Flights and two slow weeks in Kyoto.',
-      color: '#c58a3a',
+      id: 'goal-kyoto',
+      name: 'Kyoto in spring',
+      target: 4500,
+      saved: 1820,
+      note: 'Flights, a rail pass, and one slow ryokan night.',
+      accent: '#e2684f',
     },
     {
-      id: 'goal-sofa',
-      name: 'Living room sofa',
-      target: 2400,
-      saved: 960,
-      note: 'The deep green sectional we keep circling back to.',
-      color: '#7d6b9e',
+      id: 'goal-desk',
+      name: 'Studio desk',
+      target: 1400,
+      saved: 1120,
+      note: 'Walnut top, cable tray, and a chair that fits.',
+      accent: '#6d8b7c',
     },
   ];
 }
 
+// Seed dates are relative to today so the sample household always has a current
+// month (with a live-looking dashboard) and a previous month to compare against.
+function seedTransactions(now = new Date()) {
+  const thisMonth = monthKey(now);
+  const lastMonth = shiftMonth(thisMonth, -1);
+  const on = (month, day) => `${month}-${pad2(Math.min(day, daysInMonth(month)))}`;
+
+  const rows = [
+    [thisMonth, 1, 'Northwind Studio — monthly payroll', 6240, 'salary'],
+    [thisMonth, 1, 'Maple Street Apartments — rent', 1850, 'rent'],
+    [thisMonth, 2, 'Greenmarket Saturday shop', 96.4, 'groceries'],
+    [thisMonth, 3, 'Municipal water & sewer', 48.2, 'utilities'],
+    [thisMonth, 4, 'Metro monthly pass', 78, 'transport'],
+    [thisMonth, 5, 'Netflix standard', 15.49, 'subscriptions'],
+    [thisMonth, 6, 'Ramen Bar Kumo — dinner', 42.8, 'dining'],
+    [thisMonth, 8, 'Corner Grocer', 134.72, 'groceries'],
+    [thisMonth, 9, 'BrightGrid electric', 71.35, 'utilities'],
+    [thisMonth, 10, 'Café Lune — coffee & pastry', 12.6, 'dining'],
+    [thisMonth, 12, 'Shell — unleaded', 46.9, 'transport'],
+    [thisMonth, 14, 'Costco bulk shop', 187.25, 'groceries'],
+    [thisMonth, 15, 'Spotify Duo', 14.99, 'subscriptions'],
+    [thisMonth, 16, 'Elm Street Pharmacy', 32.15, 'health'],
+    [thisMonth, 18, 'Osteria Nove — dinner', 86.4, 'dining'],
+    [thisMonth, 20, "Trader Joe's", 82.14, 'groceries'],
+    [thisMonth, 21, 'Lumen Fiber internet', 59.99, 'utilities'],
+    [thisMonth, 23, 'Rideshare — airport run', 38.75, 'transport'],
+    [thisMonth, 26, 'iCloud+ storage', 2.99, 'subscriptions'],
+    [thisMonth, 28, 'Weekend restock', 74.38, 'groceries'],
+    [lastMonth, 1, 'Northwind Studio — monthly payroll', 6240, 'salary'],
+    [lastMonth, 1, 'Maple Street Apartments — rent', 1850, 'rent'],
+    [lastMonth, 4, 'Greenmarket Saturday shop', 121.05, 'groceries'],
+    [lastMonth, 7, 'Taco Loco — dinner', 38.5, 'dining'],
+    [lastMonth, 9, 'BrightGrid electric', 74.18, 'utilities'],
+    [lastMonth, 12, 'Metro monthly pass', 78, 'transport'],
+    [lastMonth, 15, 'Netflix standard', 15.49, 'subscriptions'],
+    [lastMonth, 22, 'Corner Grocer', 92.6, 'groceries'],
+    [lastMonth, 26, 'Osteria Nove — dinner', 64.85, 'dining'],
+    [lastMonth, 30, 'Lumen Fiber internet', 58.99, 'utilities'],
+  ];
+
+  return rows.map(([month, day, description, amount, category], index) => ({
+    id: `seed-${index + 1}`,
+    date: on(month, day),
+    description,
+    amount,
+    category,
+  }));
+}
+
 function defaultState() {
   return {
-    version: VERSION,
-    currency: '$',
-    transactions: seedTransactions(),
+    version: STORAGE_VERSION,
+    settings: defaultSettings(),
     budgets: { ...DEFAULT_BUDGETS },
     goals: seedGoals(),
+    transactions: seedTransactions(),
+    ui: { month: monthKey(new Date()), category: 'all' },
   };
 }
 
-function normalise(raw) {
-  if (!raw || typeof raw !== 'object') return defaultState();
+function normalizeSettings(raw) {
+  const currency = CURRENCIES.find((item) => item.code === raw?.code) || CURRENCIES[0];
+  return { code: currency.code, symbol: currency.symbol, decimals: currency.decimals };
+}
+
+function normalizeTransaction(raw) {
+  if (!raw || !isValidDate(raw.date)) return null;
+  const description = String(raw.description ?? '').trim().slice(0, 90);
+  const amount = round2(Number(raw.amount));
+  const category = CATEGORIES.find((item) => item.id === raw.category);
+  if (!description || !Number.isFinite(amount) || amount <= 0 || !category) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : uid('tx'),
+    date: raw.date,
+    description,
+    amount,
+    category: category.id,
+  };
+}
+
+function normalizeGoal(raw, index) {
+  if (!raw) return null;
+  const name = String(raw.name ?? '').trim().slice(0, 60);
+  const target = round2(Number(raw.target));
+  if (!name || !Number.isFinite(target) || target <= 0) return null;
+  const saved = round2(Math.max(0, Number(raw.saved) || 0));
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : uid('goal'),
+    name,
+    target,
+    saved: Math.min(saved, target),
+    note: String(raw.note ?? '').trim().slice(0, 120),
+    accent: GOAL_ACCENTS.includes(raw.accent) ? raw.accent : GOAL_ACCENTS[index % GOAL_ACCENTS.length],
+  };
+}
+
+function normalize(raw) {
+  if (!raw || typeof raw !== 'object') return null;
 
   const transactions = Array.isArray(raw.transactions)
-    ? raw.transactions.filter(isTransaction).map((transaction) => ({
-        id: String(transaction.id),
-        date: transaction.date,
-        description: String(transaction.description).trim().slice(0, 100),
-        amount: roundMoney(Number(transaction.amount)),
-        category: transaction.category,
-      }))
+    ? raw.transactions.map(normalizeTransaction).filter(Boolean)
     : [];
 
-  const rawBudgets = raw.budgets && typeof raw.budgets === 'object' ? raw.budgets : {};
-  const budgets = {};
-  for (const category of CATEGORIES) {
-    if (category.income) continue;
-    const candidate = Number(rawBudgets[category.id]);
-    budgets[category.id] =
-      Number.isFinite(candidate) && candidate >= 0
-        ? roundMoney(candidate)
-        : DEFAULT_BUDGETS[category.id];
+  const budgets = { ...DEFAULT_BUDGETS };
+  if (raw.budgets && typeof raw.budgets === 'object') {
+    for (const category of EXPENSE_CATEGORIES) {
+      const value = Number(raw.budgets[category.id]);
+      if (Number.isFinite(value) && value >= 0) budgets[category.id] = round2(value);
+    }
   }
 
-  const goals = Array.isArray(raw.goals)
-    ? raw.goals.filter(isGoal).map((goal, index) => ({
-        id: String(goal.id),
-        name: String(goal.name).trim().slice(0, 60),
-        target: roundMoney(Number(goal.target)),
-        saved: roundMoney(Math.max(0, Number(goal.saved))),
-        note: typeof goal.note === 'string' ? goal.note.trim().slice(0, 120) : '',
-        color: GOAL_COLORS.includes(goal.color) ? goal.color : GOAL_COLORS[index % GOAL_COLORS.length],
-      }))
-    : [];
+  const goals = Array.isArray(raw.goals) ? raw.goals.map(normalizeGoal).filter(Boolean) : seedGoals();
 
-  const currency = CURRENCIES.some((item) => item.symbol === raw.currency) ? raw.currency : '$';
-
-  return { version: VERSION, currency, transactions, budgets, goals };
+  return {
+    version: STORAGE_VERSION,
+    settings: normalizeSettings(raw.settings),
+    budgets,
+    goals,
+    transactions,
+    ui: { month: monthKey(new Date()), category: 'all' },
+  };
 }
 
 function readStored() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch (error) {
     return null;
   }
 }
 
-function writeStored() {
+function persist() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const { version, settings, budgets, goals, transactions } = state;
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ version, settings, budgets, goals, transactions }),
+    );
   } catch (error) {
-    // Private browsing can forbid storage. The app still works for this visit.
+    // Storage can be unavailable (private mode, full quota). The app still runs
+    // for this visit with in-memory state.
   }
 }
 
 const stored = readStored();
-let state = stored ? normalise(stored) : defaultState();
-if (!stored) writeStored();
+let state = stored ? normalize(stored) || defaultState() : defaultState();
+if (!stored) persist();
 
 const listeners = new Set();
 
@@ -248,202 +251,235 @@ export function onChange(listener) {
   return () => listeners.delete(listener);
 }
 
-function notify() {
+function emit() {
   for (const listener of listeners) listener(state);
 }
 
-function commit() {
-  writeStored();
-  notify();
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', (event) => {
-    if (event.key !== STORAGE_KEY || !event.newValue) return;
-    try {
-      state = normalise(JSON.parse(event.newValue));
-      notify();
-    } catch (error) {
-      // A malformed write from another tab is ignored; this tab keeps its state.
-    }
-  });
+function commit(mutator) {
+  mutator(state);
+  persist();
+  emit();
 }
 
 export function getCategory(id) {
-  return (
-    CATEGORIES.find((category) => category.id === id) || {
-      id,
-      name: 'Uncategorised',
-      color: '#8a8a8a',
-    }
-  );
-}
-
-export function sortedTransactions() {
-  return state.transactions
-    .map((transaction, index) => ({ transaction, index }))
-    .sort(
-      (left, right) =>
-        right.transaction.date.localeCompare(left.transaction.date) || left.index - right.index,
-    )
-    .map((entry) => entry.transaction);
-}
-
-export function monthsAvailable() {
-  const months = new Set(state.transactions.map((transaction) => monthKey(transaction.date)));
-  months.add(currentMonthKey());
-  return [...months].sort().reverse();
-}
-
-export function transactionsForMonth(month) {
-  return sortedTransactions().filter((transaction) => monthKey(transaction.date) === month);
-}
-
-export function totalsForMonth(month) {
-  let income = 0;
-  let expenses = 0;
-  let incomeCount = 0;
-  let expenseCount = 0;
-
-  for (const transaction of transactionsForMonth(month)) {
-    if (getCategory(transaction.category).income) {
-      income += transaction.amount;
-      incomeCount += 1;
-    } else {
-      expenses += transaction.amount;
-      expenseCount += 1;
-    }
-  }
-
-  const balance = income - expenses;
-  const savingsRate = income > 0 ? Math.round((balance / income) * 1000) / 10 : 0;
-
-  return {
-    income: roundMoney(income),
-    expenses: roundMoney(expenses),
-    balance: roundMoney(balance),
-    savingsRate,
-    incomeCount,
-    expenseCount,
-    count: incomeCount + expenseCount,
+  return CATEGORIES.find((category) => category.id === id) || {
+    id,
+    name: 'Uncategorised',
+    kind: 'expense',
+    color: '#8a8a8a',
   };
 }
 
-export function spendingByCategory(month) {
-  const totals = new Map();
-  for (const transaction of transactionsForMonth(month)) {
-    const category = getCategory(transaction.category);
-    if (category.income) continue;
-    totals.set(category.id, (totals.get(category.id) || 0) + transaction.amount);
-  }
-
-  return [...totals.entries()]
-    .map(([id, spent]) => ({ category: getCategory(id), spent: roundMoney(spent) }))
-    .sort((left, right) => right.spent - left.spent);
+export function getCurrency(stateValue = state) {
+  return CURRENCIES.find((item) => item.code === stateValue.settings.code) || CURRENCIES[0];
 }
 
-export function budgetStatus(month) {
-  return CATEGORIES.filter((category) => !category.income).map((category) => {
-    const limit = Number(state.budgets[category.id]) || 0;
-    const spent = roundMoney(
-      transactionsForMonth(month)
-        .filter((transaction) => transaction.category === category.id)
-        .reduce((total, transaction) => total + transaction.amount, 0),
-    );
-    const percent = limit > 0 ? (spent / limit) * 100 : 0;
+export function summarize(stateValue, month) {
+  const transactions = stateValue.transactions.filter((transaction) => transaction.date.startsWith(month));
+  const spent = {};
+  let income = 0;
+  let expenses = 0;
+
+  for (const transaction of transactions) {
+    const category = getCategory(transaction.category);
+    if (category.kind === 'income') {
+      income += transaction.amount;
+    } else {
+      expenses += transaction.amount;
+      spent[category.id] = (spent[category.id] || 0) + transaction.amount;
+    }
+  }
+
+  income = round2(income);
+  expenses = round2(expenses);
+  const balance = round2(income - expenses);
+
+  const byCategory = EXPENSE_CATEGORIES.map((category) => ({
+    ...category,
+    spent: round2(spent[category.id] || 0),
+  }))
+    .filter((category) => category.spent > 0)
+    .sort((left, right) => right.spent - left.spent);
+
+  return {
+    month,
+    transactions,
+    income,
+    expenses,
+    balance,
+    savingsRate: income > 0 ? (balance / income) * 100 : 0,
+    byCategory,
+  };
+}
+
+export function spentByCategory(stateValue, month) {
+  const totals = {};
+  for (const transaction of stateValue.transactions) {
+    if (!transaction.date.startsWith(month)) continue;
+    const category = getCategory(transaction.category);
+    if (category.kind === 'income') continue;
+    totals[category.id] = round2((totals[category.id] || 0) + transaction.amount);
+  }
+  return totals;
+}
+
+export function budgetRows(stateValue, month) {
+  const summary = summarize(stateValue, month);
+  const spent = spentByCategory(stateValue, month);
+
+  return EXPENSE_CATEGORIES.map((category) => {
+    const limit = round2(Number(stateValue.budgets[category.id]) || 0);
+    const used = spent[category.id] || 0;
+    const entries = summary.transactions.filter((transaction) => transaction.category === category.id).length;
     return {
-      category,
+      ...category,
       limit,
-      spent,
-      remaining: roundMoney(limit - spent),
-      percent,
-      over: limit > 0 && spent > limit,
+      spent: used,
+      entries,
+      ratio: limit > 0 ? used / limit : 0,
+      remaining: round2(limit - used),
     };
   });
 }
 
-export function goalProgress(goal) {
-  const percent = goal.target > 0 ? (goal.saved / goal.target) * 100 : 0;
-  return {
-    percent: Math.min(100, percent),
-    remaining: Math.max(0, roundMoney(goal.target - goal.saved)),
-    complete: goal.target > 0 && goal.saved >= goal.target,
-  };
+export function goalTotals(goals) {
+  return goals.reduce(
+    (totals, goal) => {
+      totals.saved += goal.saved;
+      totals.target += goal.target;
+      return totals;
+    },
+    { saved: 0, target: 0 },
+  );
+}
+
+export function monthOptions(stateValue = state) {
+  const keys = new Set([monthKey(new Date()), stateValue.ui.month]);
+  for (const transaction of stateValue.transactions) keys.add(transaction.date.slice(0, 7));
+
+  return [...keys]
+    .filter((key) => MONTH_KEY.test(key))
+    .sort()
+    .reverse()
+    .map((key) => ({ key, label: monthLabel(key) }));
+}
+
+export function setMonth(month) {
+  if (!MONTH_KEY.test(String(month))) return false;
+  if (state.ui.month === month) return true;
+  commit((draft) => {
+    draft.ui.month = month;
+  });
+  return true;
+}
+
+export function setCategoryFilter(categoryId) {
+  const next = categoryId === 'all' || CATEGORIES.some((category) => category.id === categoryId) ? categoryId : 'all';
+  if (state.ui.category === next) return;
+  commit((draft) => {
+    draft.ui.category = next;
+  });
 }
 
 export function addTransaction({ date, description, amount, category }) {
-  const value = roundMoney(Number(amount));
-  const text = String(description ?? '').trim().slice(0, 100);
-  if (!isDate(date) || !text || !Number.isFinite(value) || value <= 0) return null;
-  if (!CATEGORIES.some((item) => item.id === category)) return null;
+  if (!isValidDate(date)) throw new Error('Choose a valid date.');
+  const text = String(description ?? '').trim().slice(0, 90);
+  if (!text) throw new Error('Add a short description.');
+  if (!CATEGORIES.some((item) => item.id === category)) throw new Error('Choose a category.');
+  const value = round2(Number(amount));
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Enter an amount above zero.');
 
-  const transaction = {
-    id: makeId('tx'),
-    date,
-    description: text,
-    amount: value,
-    category,
-  };
-  state.transactions.unshift(transaction);
-  commit();
+  const transaction = { id: uid('tx'), date, description: text, amount: value, category };
+  commit((draft) => {
+    draft.transactions.push(transaction);
+    draft.ui.month = date.slice(0, 7);
+    draft.ui.category = 'all';
+  });
   return transaction;
 }
 
 export function deleteTransaction(id) {
   const index = state.transactions.findIndex((transaction) => transaction.id === id);
   if (index === -1) return false;
-  state.transactions.splice(index, 1);
-  commit();
+  commit((draft) => {
+    draft.transactions.splice(index, 1);
+  });
   return true;
 }
 
-export function setBudget(categoryId, limit) {
-  if (!CATEGORIES.some((category) => category.id === categoryId && !category.income)) return false;
+export function updateBudget(categoryId, limit) {
+  if (!EXPENSE_CATEGORIES.some((category) => category.id === categoryId)) return false;
   const value = Number(limit);
   if (!Number.isFinite(value) || value < 0) return false;
-  state.budgets[categoryId] = roundMoney(value);
-  commit();
+
+  commit((draft) => {
+    draft.budgets[categoryId] = round2(value);
+  });
   return true;
 }
 
-export function addGoal({ name, target, saved = 0, note = '' }) {
-  const cleanName = String(name ?? '').trim().slice(0, 60);
-  const targetValue = roundMoney(Number(target));
-  const savedValue = roundMoney(Number(saved === '' ? 0 : saved));
-  if (!cleanName || !Number.isFinite(targetValue) || targetValue <= 0) return null;
-  if (!Number.isFinite(savedValue) || savedValue < 0) return null;
+export function addGoal({ name, target, note = '' }) {
+  const text = String(name ?? '').trim().slice(0, 60);
+  if (!text) throw new Error('Give the goal a name.');
+  const value = round2(Number(target));
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Enter a target above zero.');
 
   const goal = {
-    id: makeId('goal'),
-    name: cleanName,
-    target: targetValue,
-    saved: savedValue,
+    id: uid('goal'),
+    name: text,
+    target: value,
+    saved: 0,
     note: String(note ?? '').trim().slice(0, 120),
-    color: GOAL_COLORS[state.goals.length % GOAL_COLORS.length],
+    accent: GOAL_ACCENTS[state.goals.length % GOAL_ACCENTS.length],
   };
-  state.goals.push(goal);
-  commit();
+  commit((draft) => {
+    draft.goals.push(goal);
+  });
   return goal;
 }
 
 export function contributeToGoal(id, amount) {
   const goal = state.goals.find((item) => item.id === id);
-  const value = Number(amount);
+  const value = round2(Number(amount));
   if (!goal || !Number.isFinite(value) || value <= 0) return false;
-  goal.saved = roundMoney(goal.saved + value);
-  commit();
+
+  commit((draft) => {
+    const target = draft.goals.find((item) => item.id === id);
+    if (target) target.saved = Math.min(target.target, round2(target.saved + value));
+  });
   return true;
 }
 
-export function setCurrency(symbol) {
-  if (!CURRENCIES.some((item) => item.symbol === symbol)) return false;
-  state.currency = symbol;
-  commit();
+export function setCurrency(code) {
+  const currency = CURRENCIES.find((item) => item.code === code);
+  if (!currency) return false;
+  if (state.settings.code === currency.code) return true;
+
+  commit((draft) => {
+    draft.settings = { code: currency.code, symbol: currency.symbol, decimals: currency.decimals };
+  });
   return true;
 }
 
 export function resetData() {
-  state = defaultState();
-  commit();
+  const fresh = defaultState();
+  commit((draft) => {
+    draft.transactions = fresh.transactions;
+    draft.budgets = fresh.budgets;
+    draft.goals = fresh.goals;
+    draft.ui = fresh.ui;
+  });
   return state;
+}
+
+export function toExport(stateValue = state) {
+  return {
+    app: 'Folio household ledger',
+    version: STORAGE_VERSION,
+    exportedAt: new Date().toISOString(),
+    settings: stateValue.settings,
+    budgets: stateValue.budgets,
+    goals: stateValue.goals,
+    transactions: stateValue.transactions,
+  };
 }

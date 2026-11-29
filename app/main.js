@@ -1,8 +1,8 @@
-// Router and boot for Tidewater. The site is a handful of hash routes; each one
-// renders into #app through its own view module. No history API, no server
-// rewrites, so it works from any static host.
+// Router and boot for Folio. Each hash route renders a view module into #app;
+// the store broadcast re-renders whichever view is on screen.
 
 import { getState, onChange } from './store.js';
+import { monthLabel } from './format.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderTransactions } from './views/transactions.js';
 import { renderBudgets } from './views/budgets.js';
@@ -10,59 +10,83 @@ import { renderGoals } from './views/goals.js';
 import { renderSettings } from './views/settings.js';
 
 const app = document.getElementById('app');
+const toastRegion = document.getElementById('toasts');
 
 const routes = {
-  dashboard: { title: 'Dashboard', view: renderDashboard },
-  transactions: { title: 'Transactions', view: renderTransactions },
-  budgets: { title: 'Budgets', view: renderBudgets },
-  goals: { title: 'Goals', view: renderGoals },
-  settings: { title: 'Settings', view: renderSettings },
+  dashboard: { title: 'Dashboard', render: renderDashboard },
+  transactions: { title: 'Transactions', render: renderTransactions },
+  budgets: { title: 'Budgets', render: renderBudgets },
+  goals: { title: 'Goals', render: renderGoals },
+  settings: { title: 'Settings', render: renderSettings },
 };
 
-function currentRouteName() {
-  const path = location.hash.replace(/^#!?\/?/, '').split(/[/?]/)[0];
-  if (!path) return 'dashboard';
-  return Object.prototype.hasOwnProperty.call(routes, path) ? path : 'not-found';
+function currentRoute() {
+  const match = /^#!\/?([^/?]*)/.exec(window.location.hash);
+  const name = match && match[1] ? match[1] : 'dashboard';
+  return Object.prototype.hasOwnProperty.call(routes, name) ? name : 'not-found';
 }
 
-function setActiveNav(name) {
+function syncChrome(state, route) {
   document.querySelectorAll('.nav-link').forEach((link) => {
-    const active = link.dataset.route === name;
+    const active = link.dataset.route === route;
     link.classList.toggle('is-active', active);
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+
+  document.querySelectorAll('[data-issue]').forEach((node) => {
+    node.textContent = monthLabel(state.ui.month);
+  });
+}
+
+function flash(message) {
+  const toast = document.createElement('p');
+  toast.className = 'toast';
+  toast.textContent = message;
+  toastRegion.append(toast);
+
+  window.setTimeout(() => {
+    toast.classList.add('is-leaving');
+    window.setTimeout(() => toast.remove(), 240);
+  }, 2600);
 }
 
 function notFound() {
   return `<header class="page-head">
       <div>
-        <p class="eyebrow">404</p>
-        <h1>That page is not here</h1>
-        <p class="lede">The address may be old, or the page may have moved. The budget itself is fine.</p>
+        <p class="eyebrow">404 · Missing page</p>
+        <h1>This page slipped out of the ledger</h1>
+        <p class="lede">The address no longer points anywhere. Your budget is safe — it is still stored in this browser.</p>
       </div>
     </header>
-    <p><a class="btn" href="#!/dashboard">Back to the dashboard</a></p>`;
+    <div class="card empty-state">
+      <p class="empty-title">Nothing to read here</p>
+      <p>Head back to the dashboard and pick up where you left off.</p>
+      <a class="btn btn--accent" href="#!/dashboard">Return to the dashboard</a>
+    </div>`;
 }
 
+const context = { flash };
+
 function render(options = {}) {
-  window.__shotReady = false;
+  const route = currentRoute();
+  const state = getState();
+  const view = routes[route];
 
-  const name = currentRouteName();
-  const route = routes[name];
+  syncChrome(state, route);
+  app.innerHTML = '';
 
-  setActiveNav(route ? name : '');
-
-  if (route) {
-    document.title = `${route.title} · Tidewater`;
-    route.view(app, getState(), { rerender: () => render() });
+  if (view) {
+    document.title = `${view.title} · Folio`;
+    view.render(app, state, context);
   } else {
-    document.title = 'Page not found · Tidewater';
+    document.title = 'Page not found · Folio';
     app.innerHTML = notFound();
   }
 
-  if (options.scrollTop) window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  window.__shotReady = true;
+  if (options.scrollTop) {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }
 }
 
 onChange(() => render());
@@ -72,11 +96,11 @@ window.addEventListener('hashchange', () => {
   if (typeof app.focus === 'function') app.focus({ preventScroll: true });
 });
 
-if (!location.hash) {
+if (!window.location.hash) {
   try {
-    history.replaceState(null, '', '#!/dashboard');
+    window.history.replaceState(null, '', '#!/dashboard');
   } catch (error) {
-    location.hash = '#!/dashboard';
+    window.location.hash = '#!/dashboard';
   }
 }
 

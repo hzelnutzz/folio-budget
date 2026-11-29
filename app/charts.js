@@ -1,77 +1,65 @@
-// Inline SVG chart builders. The dashboard passes labelled category totals and
-// gets back two layouts of the same bar chart: a wide one for desks and a
-// stacked one for narrow screens. CSS decides which is visible.
+// Inline SVG chart builders. Both return strings so views can compose them
+// directly into their markup; styling lives in style.css.
 
-import { escapeHtml, money } from './format.js';
+import { formatCurrency, escapeHtml } from './format.js';
 
-function describe(items, symbol) {
-  return items
-    .map((item) => `${item.label}: ${money(item.value, symbol, { cents: false })}`)
-    .join(', ');
-}
+const CHART_WIDTH = 720;
+const ROW_HEIGHT = 48;
 
-function wideChart(items, symbol, max, label) {
-  const width = 660;
-  const labelWidth = 132;
-  const valueWidth = 92;
-  const barWidth = width - labelWidth - valueWidth - 12;
-  const rowHeight = 42;
-  const height = items.length * rowHeight + 4;
+export function categoryBarChart(rows, options = {}) {
+  const { symbol = '$', decimals = 2 } = options;
 
-  const rows = items
-    .map((item, index) => {
-      const y = index * rowHeight;
-      const length = Math.max(4, (item.value / max) * barWidth);
-      return `<g>
-          <text class="chart-label" x="0" y="${y + 21}">${escapeHtml(item.label)}</text>
-          <rect class="chart-track" x="${labelWidth}" y="${y + 9}" width="${barWidth}" height="18" rx="9" />
-          <rect class="chart-bar" x="${labelWidth}" y="${y + 9}" width="${length.toFixed(1)}" height="18" rx="9" fill="${item.color}" />
-          <text class="chart-value" x="${width}" y="${y + 21}" text-anchor="end">${money(item.value, symbol, { cents: false })}</text>
-        </g>`;
-    })
-    .join('');
-
-  return `<svg class="bar-chart chart-wide" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}">
-      <title>${escapeHtml(label)}</title>
-      ${rows}
-    </svg>`;
-}
-
-function narrowChart(items, symbol, max, label) {
-  const width = 360;
-  const rowHeight = 46;
-  const height = items.length * rowHeight + 2;
-
-  const rows = items
-    .map((item, index) => {
-      const y = index * rowHeight;
-      const length = Math.max(3, (item.value / max) * width);
-      return `<g>
-          <text class="chart-label" x="0" y="${y + 13}">${escapeHtml(item.label)}</text>
-          <text class="chart-value" x="${width}" y="${y + 13}" text-anchor="end">${money(item.value, symbol, { cents: false })}</text>
-          <rect class="chart-track" x="0" y="${y + 21}" width="${width}" height="12" rx="6" />
-          <rect class="chart-bar" x="0" y="${y + 21}" width="${length.toFixed(1)}" height="12" rx="6" fill="${item.color}" />
-        </g>`;
-    })
-    .join('');
-
-  return `<svg class="bar-chart chart-narrow" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}">
-      <title>${escapeHtml(label)}</title>
-      ${rows}
-    </svg>`;
-}
-
-export function categoryBarChart(items, symbol) {
-  const rows = items.filter((item) => item.value > 0).slice(0, 9);
-  if (rows.length === 0) {
-    return `<p class="chart-empty">No spending recorded for this month yet.</p>`;
+  if (!rows.length) {
+    return `<p class="chart-empty">No spending has been recorded for this month. Add a transaction to see the breakdown.</p>`;
   }
 
-  const max = Math.max(...rows.map((item) => item.value), 1);
-  const label = `Spending by category. ${describe(rows, symbol)}.`;
+  const max = Math.max(...rows.map((row) => row.value), 1);
+  const height = rows.length * ROW_HEIGHT + 4;
 
-  return `<div class="chart-swap">
-      ${wideChart(rows, symbol, max, label)}
-      ${narrowChart(rows, symbol, max, label)}
-    </div>`;
+  const bars = rows
+    .map((row, index) => {
+      const y = index * ROW_HEIGHT;
+      const width = Math.max(3, (row.value / max) * CHART_WIDTH);
+      return `<g>
+          <text class="chart-name" x="0" y="${y + 14}">${escapeHtml(row.label)}</text>
+          <text class="chart-value" x="${CHART_WIDTH}" y="${y + 14}" text-anchor="end">${escapeHtml(
+            formatCurrency(row.value, symbol, { decimals }),
+          )}</text>
+          <rect class="chart-track" x="0" y="${y + 24}" width="${CHART_WIDTH}" height="8" rx="4" />
+          <rect x="0" y="${y + 24}" width="${width.toFixed(1)}" height="8" rx="4" fill="${row.color}" />
+        </g>`;
+    })
+    .join('');
+
+  const description = rows
+    .map((row) => `${row.label}: ${formatCurrency(row.value, symbol, { decimals })}`)
+    .join(', ');
+
+  return `<svg class="category-chart" viewBox="0 0 ${CHART_WIDTH} ${height}" role="img" aria-label="Spending by category. ${escapeHtml(
+    description,
+  )}.">
+      <title>Spending by category</title>
+      ${bars}
+    </svg>`;
+}
+
+export function goalRing(percent, color) {
+  const safe = Math.max(0, Math.min(100, Number(percent) || 0));
+  const radius = 25;
+  const circumference = 2 * Math.PI * radius;
+  const filled = (safe / 100) * circumference;
+
+  return `<svg class="goal-ring" viewBox="0 0 64 64" role="img" aria-label="${Math.round(safe)} percent funded">
+      <circle class="goal-ring-track" cx="32" cy="32" r="${radius}" />
+      <circle
+        class="goal-ring-fill"
+        cx="32"
+        cy="32"
+        r="${radius}"
+        stroke="${color}"
+        stroke-dasharray="${filled.toFixed(2)} ${circumference.toFixed(2)}"
+        transform="rotate(-90 32 32)"
+      />
+      <text class="goal-ring-text" x="32" y="37" text-anchor="middle">${Math.round(safe)}%</text>
+    </svg>`;
 }

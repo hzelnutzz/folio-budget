@@ -1,121 +1,131 @@
-// Goals: savings targets with progress bars, a create form and a contribution
-// control on every card. Contributions live on the goal, not in the ledger.
+// Goals: named savings targets with rings, progress bars, a create form, and a
+// contribution control on every unfinished goal.
 
-import { currentMonthKey, escapeHtml, money, monthLabel, percent } from '../format.js';
-import { addGoal, contributeToGoal, goalProgress } from '../store.js';
+import { goalRing } from '../charts.js';
+import {
+  escapeHtml,
+  formatCurrency,
+  formatPercent,
+  monthLabel,
+  pluralize,
+  round2,
+} from '../format.js';
+import { addGoal, contributeToGoal, goalTotals } from '../store.js';
 
-function goalCard(goal, progress, symbol) {
-  const note = goal.note
-    ? `<p class="goal-note">${escapeHtml(goal.note)}</p>`
-    : '';
-
-  const footer = progress.complete
-    ? `<p class="goal-done">Fully funded — well done.</p>`
-    : `<p>${money(progress.remaining, symbol)} to go</p>
-        <form class="contribute-form" data-goal="${escapeHtml(goal.id)}" novalidate>
-          <span class="money-input money-input-small">
-            <span class="money-symbol" aria-hidden="true">${escapeHtml(symbol)}</span>
-            <input type="number" name="amount" min="0.01" step="1" inputmode="decimal" placeholder="Amount" aria-label="Contribution to ${escapeHtml(goal.name)}" />
-          </span>
-          <button class="btn btn-small" type="submit">Contribute</button>
-          <p class="form-error" hidden></p>
-        </form>`;
-
-  return `<article class="goal-card" style="--goal-color: ${goal.color}">
-      <div class="goal-top">
-        <div>
-          <h3>${escapeHtml(goal.name)}</h3>
-          ${note}
-        </div>
-        <span class="goal-badge ${progress.complete ? 'is-complete' : ''}">${progress.complete ? 'Funded' : percent(progress.percent)}</span>
-      </div>
-
-      <p class="goal-amount"><strong>${money(goal.saved, symbol, { cents: false })}</strong><span>of ${money(goal.target, symbol, { cents: false })}</span></p>
-
-      <div class="bar goal-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress.percent)}" aria-label="${escapeHtml(goal.name)} progress">
-        <span style="width: ${progress.percent}%; background: ${goal.color}"></span>
-      </div>
-
-      <div class="goal-foot">${footer}</div>
-    </article>`;
+function ringPercent(goal) {
+  return Math.min(100, (goal.saved / goal.target) * 100);
 }
 
-export function renderGoals(root, state) {
-  const month = currentMonthKey();
-  const items = state.goals.map((goal) => ({ goal, progress: goalProgress(goal) }));
-  const totalSaved = items.reduce((total, item) => total + item.goal.saved, 0);
-  const totalTarget = items.reduce((total, item) => total + item.goal.target, 0);
-  const overall = totalTarget > 0 ? Math.min(100, (totalSaved / totalTarget) * 100) : 0;
+export function renderGoals(root, state, ctx) {
+  const { symbol, decimals } = state.settings;
+  const money = (value) => formatCurrency(value, symbol, { decimals });
+  const totals = goalTotals(state.goals);
+  const overall = totals.target > 0 ? Math.min(100, (totals.saved / totals.target) * 100) : 0;
 
-  const grid = items.length
-    ? `<section class="goals-grid" aria-label="Savings goals">
-        ${items.map((item) => goalCard(item.goal, item.progress, state.currency)).join('')}
-      </section>`
-    : `<div class="empty-state">
-        <p class="empty-title">No goals yet</p>
-        <p>Start with something that matters — a cushion, a trip, a piece of furniture.</p>
-      </div>`;
+  const cards = state.goals
+    .map((goal) => {
+      const percent = ringPercent(goal);
+      const remaining = round2(Math.max(0, goal.target - goal.saved));
+      const complete = remaining <= 0;
+
+      return `<article class="goal-card ${complete ? 'is-complete' : ''}">
+          <div class="goal-top">
+            ${goalRing(percent, goal.accent)}
+            <div class="goal-heading">
+              <h2>${escapeHtml(goal.name)}</h2>
+              ${goal.note ? `<p class="goal-note">${escapeHtml(goal.note)}</p>` : ''}
+            </div>
+          </div>
+
+          <p class="goal-figures"><strong>${money(goal.saved)}</strong><span>of ${money(goal.target)}</span></p>
+
+          <div class="meter meter--lg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" aria-label="${escapeHtml(goal.name)} progress">
+            <span class="meter-fill" style="width:${percent}%;background:${goal.accent}"></span>
+          </div>
+
+          <p class="goal-note-line">${complete ? 'Fully funded — nicely done.' : `${formatPercent(percent)} funded · ${money(remaining)} to go`}</p>
+
+          ${
+            complete
+              ? '<p class="goal-complete">Target reached</p>'
+              : `<form class="goal-form" data-goal-form="${escapeHtml(goal.id)}" novalidate>
+                  <div class="money-input money-input--sm">
+                    <span aria-hidden="true">${escapeHtml(symbol)}</span>
+                    <input type="number" name="amount" min="1" step="1" inputmode="decimal" placeholder="50" aria-label="Contribution to ${escapeHtml(goal.name)}" required />
+                  </div>
+                  <button class="btn btn--primary btn--sm" type="submit">Contribute</button>
+                </form>`
+          }
+        </article>`;
+    })
+    .join('');
 
   root.innerHTML = `<header class="page-head">
       <div>
-        <p class="eyebrow">Goals · ${monthLabel(month)}</p>
-        <h1>Money with a purpose</h1>
-        <p class="lede">Set a target, contribute when you can, and watch the bar move. Contributions update the goal only — they are not added to the ledger.</p>
+        <p class="eyebrow">Goals · ${escapeHtml(monthLabel(state.ui.month))}</p>
+        <h1>What you're saving for</h1>
+        <p class="lede">A target makes the setting aside feel real. Contribute whenever there is slack in the month; the bars keep the promise visible.</p>
       </div>
     </header>
 
     <section class="goal-summary" aria-label="Savings goal totals">
-      <div class="summary-tile">
+      <div class="goal-summary-item">
         <span>Put aside</span>
-        <strong>${money(totalSaved, state.currency, { cents: false })}</strong>
-        <small>across ${items.length} ${items.length === 1 ? 'goal' : 'goals'}</small>
+        <strong>${money(totals.saved)}</strong>
+        <small>across ${pluralize(state.goals.length, 'goal')}</small>
       </div>
-      <div class="summary-tile">
+      <div class="goal-summary-item">
         <span>Total target</span>
-        <strong>${money(totalTarget, state.currency, { cents: false })}</strong>
-        <small>the full wish list</small>
+        <strong>${money(totals.target)}</strong>
+        <small>the whole wish list</small>
       </div>
-      <div class="summary-tile">
-        <span>Overall progress</span>
-        <strong>${percent(overall)}</strong>
+      <div class="goal-summary-item">
+        <span>Overall</span>
+        <strong>${formatPercent(overall)}</strong>
         <small>of every target combined</small>
       </div>
     </section>
 
-    <section class="panel add-panel">
-      <div class="panel-head">
-        <div>
-          <h2>New goal</h2>
-          <p>Give the next chunk of savings a name.</p>
+    <div class="goals-layout">
+      <section class="goal-grid" aria-label="Savings goals">
+        ${
+          cards ||
+          `<div class="empty-state">
+            <p class="empty-title">No goals yet</p>
+            <p>Give the next stretch of savings a name.</p>
+          </div>`
+        }
+      </section>
+
+      <aside class="card goal-new">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">New goal</p>
+            <h2>Name the next thing</h2>
+          </div>
         </div>
-      </div>
-      <form class="goal-form" id="goal-form" novalidate>
-        <label class="field field-desc">
-          <span>Goal name</span>
-          <input type="text" name="name" maxlength="60" placeholder="e.g. New winter boots" autocomplete="off" required />
-        </label>
-        <label class="field field-amount">
-          <span>Target amount</span>
-          <span class="money-input">
-            <span class="money-symbol" aria-hidden="true">${escapeHtml(state.currency)}</span>
-            <input type="number" name="target" min="1" step="1" inputmode="decimal" placeholder="0" required />
-          </span>
-        </label>
-        <label class="field field-amount">
-          <span>Already saved</span>
-          <span class="money-input">
-            <span class="money-symbol" aria-hidden="true">${escapeHtml(state.currency)}</span>
-            <input type="number" name="saved" min="0" step="1" inputmode="decimal" placeholder="0" />
-          </span>
-        </label>
-        <button class="btn" type="submit">Create goal</button>
-        <p class="form-error" id="goal-error" role="alert" hidden></p>
-      </form>
-    </section>
-
-    ${grid}
-
-    <p class="page-note">Goal balances are separate from transactions, so moving money toward a goal never changes this month's spending totals.</p>`;
+        <form id="goal-form" class="stack" novalidate>
+          <div class="field">
+            <label for="goal-name">Goal name</label>
+            <input id="goal-name" name="name" type="text" maxlength="60" placeholder="e.g. New winter boots" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="goal-target">Target amount</label>
+            <div class="money-input">
+              <span aria-hidden="true">${escapeHtml(symbol)}</span>
+              <input id="goal-target" name="target" type="number" min="1" step="1" inputmode="decimal" placeholder="0" required />
+            </div>
+          </div>
+          <div class="field">
+            <label for="goal-note">Note <span class="label-optional">optional</span></label>
+            <input id="goal-note" name="note" type="text" maxlength="120" placeholder="Why this one matters" autocomplete="off" />
+          </div>
+          <p class="form-error" id="goal-error" role="alert" hidden></p>
+          <button class="btn btn--primary btn--block" type="submit">Start a goal</button>
+          <p class="form-hint">Goals are separate from the ledger, so funding one never changes monthly spending.</p>
+        </form>
+      </aside>
+    </div>`;
 
   const form = root.querySelector('#goal-form');
   const error = root.querySelector('#goal-error');
@@ -125,47 +135,36 @@ export function renderGoals(root, state) {
     error.hidden = true;
 
     const data = new FormData(form);
-    const name = String(data.get('name') || '').trim();
-    const target = Number(data.get('target'));
-    const saved = Number(data.get('saved') || 0);
-
-    if (!name) {
-      error.textContent = 'Give the goal a name.';
-      error.hidden = false;
-      return;
-    }
-    if (!Number.isFinite(target) || target <= 0) {
-      error.textContent = 'Enter a target greater than zero.';
-      error.hidden = false;
-      return;
-    }
-    if (!Number.isFinite(saved) || saved < 0) {
-      error.textContent = 'Already saved cannot be negative.';
-      error.hidden = false;
-      return;
-    }
-
-    if (!addGoal({ name, target, saved })) {
-      error.textContent = 'That goal could not be saved. Check the details and try again.';
+    try {
+      addGoal({
+        name: String(data.get('name') || ''),
+        target: Number(data.get('target')),
+        note: String(data.get('note') || ''),
+      });
+      ctx.flash('New goal started.');
+    } catch (errorValue) {
+      error.textContent = errorValue.message;
       error.hidden = false;
     }
   });
 
-  root.querySelectorAll('.contribute-form').forEach((contributeForm) => {
+  root.querySelectorAll('[data-goal-form]').forEach((contributeForm) => {
     contributeForm.addEventListener('submit', (event) => {
       event.preventDefault();
-      const input = contributeForm.querySelector('input[name="amount"]');
-      const formError = contributeForm.querySelector('.form-error');
-      const amount = Number(input.value);
-      formError.hidden = true;
 
+      const goal = state.goals.find((item) => item.id === contributeForm.dataset.goalForm);
+      const input = contributeForm.querySelector('input[name="amount"]');
+      if (!goal || !input) return;
+
+      const amount = Number(input.value);
       if (!Number.isFinite(amount) || amount <= 0) {
-        formError.textContent = 'Enter an amount above zero.';
-        formError.hidden = false;
+        input.focus();
         return;
       }
 
-      contributeToGoal(contributeForm.dataset.goal, amount);
+      const applied = Math.min(amount, Math.max(0, goal.target - goal.saved));
+      if (!contributeToGoal(goal.id, amount)) return;
+      ctx.flash(`${money(applied)} added to ${goal.name}.`);
     });
   });
 }
