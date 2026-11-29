@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#0d3533" />
+    <meta
+      name="description"
+      content="Tidewater is a calm, local-first household budget: track spending, set monthly category limits and fund savings goals."
+    />
+    <title>Dashboard · Tidewater</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%230d3533'/%3E%3Cpath%20d='M5%2020c4-6%207-6%2011%200s7%206%2011%200'%20stroke='%23e8b06a'%20stroke-width='2.6'%20fill='none'%20stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#app">Skip to content</a>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <a class="brand" href="#!/dashboard" aria-label="Tidewater home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path
+                d="M4.5 20.5c4.4-6.6 7.6-6.6 12 0s7.6 6.6 12 0"
+                stroke="#0b2f2d"
+                stroke-width="2.6"
+                stroke-linecap="round"
+              />
+              <path
+                d="M8 12.5c3.1-4 5.4-4 8.5 0s5.4 4 8.5 0"
+                stroke="#0b2f2d"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                opacity=".55"
+              />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">Tidewater</span>
+            <span class="brand-sub">Household budget</span>
+          </span>
+        </a>
+
+        <nav class="nav" aria-label="Budget sections">
+          <a class="nav-link" href="#!/dashboard" data-route="dashboard">
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
+            </svg>
+            <span>Dashboard</span>
+          </a>
+
+          <a class="nav-link" href="#!/transactions" data-route="transactions">
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 8h13" />
+              <path d="m14 5 3 3-3 3" />
+              <path d="M20 16H7" />
+              <path d="m10 13-3 3 3 3" />
+            </svg>
+            <span>Transactions</span>
+          </a>
+
+          <a class="nav-link" href="#!/budgets" data-route="budgets">
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 19.5V4.5" />
+              <path d="M4 19.5h16" />
+              <path d="M8 16v-4" />
+              <path d="M12.5 16V8" />
+              <path d="M17 16v-6" />
+            </svg>
+            <span>Budgets</span>
+          </a>
+
+          <a class="nav-link" href="#!/goals" data-route="goals">
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M6 21V4" />
+              <path d="M6 5h12l-2.6 3.5L18 12H6" />
+            </svg>
+            <span>Goals</span>
+          </a>
+
+          <a class="nav-link" href="#!/settings" data-route="settings">
+            <svg
+              class="nav-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 7h10" />
+              <path d="M18 7h2" />
+              <circle cx="16" cy="7" r="2" />
+              <path d="M4 17h4" />
+              <path d="M12 17h8" />
+              <circle cx="10" cy="17" r="2" />
+            </svg>
+            <span>Settings</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-foot">
+          <span class="status-dot" aria-hidden="true"></span>
+          <p>Saved in this browser<span>No account, no cloud</span></p>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <a class="topbar-brand" href="#!/dashboard">
+            <span class="topbar-mark" aria-hidden="true"></span>
+            Tidewater
+          </a>
+          <span class="topbar-tag">Local only</span>
+        </header>
+
+        <main id="app" tabindex="-1"></main>
+
+        <footer class="site-foot">Tidewater · A local-first household budget</footer>
+      </div>
+    </div>
+
+    <noscript>
+      <p class="noscript">Tidewater needs JavaScript to keep your budget. Enable it and reload the page.</p>
+    </noscript>
+
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
